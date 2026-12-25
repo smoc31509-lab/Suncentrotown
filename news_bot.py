@@ -65,6 +65,29 @@ def parse_entry_time(entry) -> datetime | None:
     return None
 
 
+def interleave_by_source(items: List[Dict[str, str]], limit: int = 10) -> List[Dict[str, str]]:
+    """Trộn đều bài từ nhiều báo khác nhau thay vì dồn hết từ 1 nguồn."""
+    buckets: Dict[str, List[Dict[str, str]]] = {}
+    for item in items:
+        buckets.setdefault(item["source"], []).append(item)
+
+    result: List[Dict[str, str]] = []
+    sources = list(buckets.keys())
+    idx = 0
+    while len(result) < limit and sources:
+        active = False
+        for src in sources:
+            if idx < len(buckets[src]):
+                result.append(buckets[src][idx])
+                active = True
+                if len(result) >= limit:
+                    break
+        if not active:
+            break
+        idx += 1
+    return result
+
+
 def fetch_news() -> Dict[str, List[Dict[str, str]]]:
     cutoff = datetime.now(timezone.utc) - timedelta(hours=MAX_HOURS_LOOKBACK)
     seen_links = set()
@@ -124,12 +147,13 @@ def fetch_news() -> Dict[str, List[Dict[str, str]]]:
 
 
 def build_fallback_digest(news: Dict[str, List[Dict[str, str]]], date_str: str) -> str:
-    lines = [f"<b>BẢN TIN TÀI CHÍNH & BĐS - {date_str}</b>", "(Chế độ danh sách tin gốc)", ""]
+    lines = [f"<b>BẢN TIN TÀI CHÍNH &amp; BĐS - {date_str}</b>", "(Chế độ danh sách tin gốc)", ""]
     for category, items in news.items():
         lines.append(f"<b>{html.escape(category.upper())}</b>")
-        if not items:
+        picked = interleave_by_source(items, limit=8)
+        if not picked:
             lines.append("• Chưa có tin mới trong 24 giờ qua.")
-        for item in items[:10]:
+        for item in picked:
             t = html.escape(item["title"])
             src = html.escape(item["source"])
             link = html.escape(item["link"], quote=True)
@@ -138,14 +162,59 @@ def build_fallback_digest(news: Dict[str, List[Dict[str, str]]], date_str: str) 
     return "\n".join(lines).strip()
 
 
-def summarize_with_gemini(news: Dict[str, List[Dict[str, str]]], date_str: str) -> str:
+def build_fallback_fb_post(news: Dict[str, List[Dict[str, str]]], date_str: str) -> str:
+    lines = [f"BẢN TIN TÀI CHÍNH & BẤT ĐỘNG SẢN SÁNG {date_str}", ""]
+    for category, items in news.items():
+        lines.append(f"▶ {category.upper()}")
+        picked = interleave_by_source(items, limit=4)
+        for item in picked:
+            lines.append(f"• {item['title']} ({item['source']})")
+        lines.append("")
+    lines.append("Bạn quan tâm tin nào nhất sáng nay? Bình luận cùng thảo luận nhé!")
+    lines.append("#TaiChinh #BatDongSan #ChungKhoan #TinTucBuoiSang")
+    return "\n".join(lines).strip()
+
+
+def call_gemini(prompt: str) -> str:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
-        print("[WARN] Thiếu GEMINI_API_KEY, gửi danh sách tin gốc.", file=sys.stderr)
-        return build_fallback_digest(news, date_str)
+        raise RuntimeError("Thiếu GEMINI_API_KEY")
 
     model = os.getenv("GEMINI_MODEL", "models/gemini-4-hydrogen").strip()
+    client = genai.Client(api_key=api_key)
 
+    # Ưu tiên Interactions API (chuẩn mới nhất từ Google AI Studio)
+    try:
+        interaction = client.interactions.create(
+            model=model,
+            input=prompt,
+            generation_config={
+                "max_output_tokens": 8192,
+                "thinking_level": "medium",
+            },
+        )
+        text = (getattr(interaction, "output_text", None) or "").strip()
+        if not text and getattr(interaction, "steps", None):
+            last_step = interaction.steps[-1]
+            text = (getattr(last_step, "text", None) or str(last_step)).strip()
+        if text:
+            return text
+    except Exception as exc:
+        print(f"[WARN] Interactions API lỗi ({exc}), thử fallback generate_content.", file=sys.stderr)
+
+    # Dự phòng dùng generate_content nếu bản SDK/model không hỗ trợ Interactions API
+    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash").strip()
+    response = client.models.generate_content(
+        model=fallback_model,
+        contents=prompt,
+    )
+    text = (getattr(response, "text", None) or "").strip()
+    if not text:
+        raise RuntimeError("Gemini trả về nội dung rỗng")
+    return text
+
+
+def build_corpus(news: Dict[str, List[Dict[str, str]]]) -> str:
     corpus_parts = []
     for category, items in news.items():
         corpus_parts.append(f"### {category}")
@@ -155,15 +224,18 @@ def summarize_with_gemini(news: Dict[str, List[Dict[str, str]]], date_str: str) 
                 f"   Tóm tắt: {item['summary']}\n"
                 f"   Link: {item['link']}"
             )
-    corpus = "\n".join(corpus_parts)
+    return "\n".join(corpus_parts)
 
+
+def summarize_with_gemini(news: Dict[str, List[Dict[str, str]]], date_str: str) -> str:
+    corpus = build_corpus(news)
     prompt = f"""Bạn là biên tập viên tài chính - bất động sản Việt Nam. Hãy tổng hợp bản tin buổi sáng ngày {date_str} từ danh sách tin RSS dưới đây.
 
 Yêu cầu trình bày:
 1. Dùng định dạng HTML tương thích Telegram: CHỈ dùng các thẻ <b>, <i>, <a href="URL">Nguồn</a>. KHÔNG dùng Markdown (** hay ##), KHÔNG dùng thẻ <br>, <p>, <ul>, <li>, <h1>.
 2. Escape ký tự đặc biệt nếu cần (& thành &amp;).
 3. Giữ nguyên URL chính xác từ dữ liệu nguồn, không tự bịa số liệu hay đường dẫn.
-4. Lọc trùng các tin cùng sự kiện từ nhiều báo, chọn những tin thực sự quan trọng nhất.
+4. Lọc trùng và trộn đều tin từ nhiều báo khác nhau (CafeF, VnEconomy, Vietstock, Báo Đầu Tư, VnExpress).
 
 Cấu trúc bản tin:
 <b>BẢN TIN TÀI CHÍNH &amp; BĐS - {date_str}</b>
@@ -183,23 +255,43 @@ Cấu trúc bản tin:
 Dữ liệu tin tức:
 {corpus}
 """
+    return call_gemini(prompt)
 
-    client = genai.Client(api_key=api_key)
-    interaction = client.interactions.create(
-        model=model,
-        input=prompt,
-        generation_config={
-            "max_output_tokens": 8192,
-            "thinking_level": "medium",
-        },
-    )
-    text = (getattr(interaction, "output_text", None) or "").strip()
-    if not text and getattr(interaction, "steps", None):
-        last_step = interaction.steps[-1]
-        text = (getattr(last_step, "text", None) or str(last_step)).strip()
-    if not text:
-        raise RuntimeError("Gemini trả về nội dung rỗng")
-    return text
+
+def make_facebook_post(news: Dict[str, List[Dict[str, str]]], date_str: str, tg_digest: str) -> str:
+    """Chuyển bản tin thành bài đăng Facebook Fanpage thuần văn bản, thu hút, không chứa thẻ HTML."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return build_fallback_fb_post(news, date_str)
+
+    prompt = f"""Hãy viết lại bản tin dưới đây thành MỘT bài đăng Facebook Fanpage chuyên nghiệp, ngắn gọn, dễ đọc trên điện thoại cho ngày {date_str}.
+
+Yêu cầu bắt buộc:
+- CHỈ dùng văn bản thuần (KHÔNG dùng thẻ HTML như <b>, <a>, KHÔNG dùng Markdown như ** hay ##).
+- Không dán nhiều link dài vào bài (Facebook bóp tương tác nếu chứa nhiều link ngoài). Chỉ cần ghi ngắn tên nguồn trong ngoặc, ví dụ: (Nguồn: VnEconomy).
+- Dùng emoji vừa phải, bố cục thoáng, dễ lướt.
+- Kết thúc bằng 1 câu hỏi gợi mở bình luận ngắn gọn và 4-5 hashtag tiếng Việt phù hợp.
+- Độ dài vừa phải (khoảng 250-400 chữ).
+
+Cấu trúc:
+1. Tiêu đề bắt mắt (IN HOA) cho bản tin sáng {date_str}
+2. 3 điểm nóng Tài chính - Ngân hàng - Chứng khoán
+3. 3 điểm nóng Bất động sản
+4. 1 câu nhận định ngắn cho người đọc / nhà đầu tư
+5. Câu hỏi tương tác + hashtag
+
+Nội dung gốc:
+{clean_html(tg_digest)}
+"""
+    try:
+        fb_text = call_gemini(prompt)
+        fb_text = re.sub(r"<[^>]+>", "", fb_text)
+        fb_text = html.unescape(fb_text)
+        fb_text = fb_text.replace("**", "").strip()
+        return fb_text
+    except Exception as exc:
+        print(f"[WARN] Lỗi tạo bài Facebook bằng Gemini ({exc}), dùng bản tin rút gọn.", file=sys.stderr)
+        return build_fallback_fb_post(news, date_str)
 
 
 def split_message(text: str, limit: int = TELEGRAM_CHUNK_LIMIT) -> List[str]:
@@ -242,7 +334,6 @@ def send_telegram(message: str) -> None:
         }
         resp = requests.post(api_url, json=payload, timeout=20)
         if resp.status_code == 400:
-            # Nếu HTML lỗi định dạng (thẻ không đóng / ký tự đặc biệt), gửi lại dạng plain text
             print(f"[WARN] Telegram từ chối HTML ({resp.text}), thử gửi dạng văn bản thuần.", file=sys.stderr)
             plain_payload = {
                 "chat_id": chat_id,
@@ -251,6 +342,30 @@ def send_telegram(message: str) -> None:
             }
             resp = requests.post(api_url, json=plain_payload, timeout=20)
         resp.raise_for_status()
+
+
+def post_to_facebook(fb_post: str) -> None:
+    page_id = os.getenv("FB_PAGE_ID", "").strip()
+    page_token = os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
+    if not page_id or not page_token:
+        print("[INFO] Chưa cấu hình FB_PAGE_ID hoặc FB_PAGE_ACCESS_TOKEN, bỏ qua đăng Fanpage.")
+        return
+
+    graph_version = os.getenv("FB_GRAPH_VERSION", "v27.0").strip()
+    api_url = f"https://graph.facebook.com/{graph_version}/{page_id}/feed"
+    resp = requests.post(
+        api_url,
+        data={
+            "message": fb_post,
+            "access_token": page_token,
+        },
+        timeout=25,
+    )
+    if not resp.ok:
+        raise RuntimeError(f"Facebook API lỗi ({resp.status_code}): {resp.text}")
+
+    post_id = resp.json().get("id", "")
+    print(f"[INFO] Đã đăng bài lên Fanpage Facebook thành công (post_id={post_id}).")
 
 
 def main() -> None:
@@ -268,13 +383,22 @@ def main() -> None:
         print(f"[WARN] Lỗi khi tóm tắt bằng Gemini ({exc}), chuyển sang danh sách tin gốc.", file=sys.stderr)
         digest = build_fallback_digest(news, date_str)
 
+    fb_post = make_facebook_post(news, date_str, digest)
+
     if os.getenv("DRY_RUN", "").lower() in ("1", "true", "yes"):
-        print("\n=== BẢN XEM TRƯỚC (DRY_RUN) ===\n")
+        print("\n=== BẢN TIN TELEGRAM ===\n")
         print(digest)
+        print("\n=== BÀI ĐĂNG FACEBOOK ===\n")
+        print(fb_post)
         return
 
     send_telegram(digest)
     print(f"[INFO] Đã gửi bản tin ngày {date_str} lên Telegram thành công.")
+
+    try:
+        post_to_facebook(fb_post)
+    except Exception as exc:
+        print(f"[WARN] Đăng Fanpage Facebook lỗi ({exc}).", file=sys.stderr)
 
 
 if __name__ == "__main__":

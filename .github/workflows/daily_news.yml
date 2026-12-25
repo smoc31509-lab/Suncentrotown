@@ -2,6 +2,8 @@ name: Daily VN Finance & Real Estate Briefing
 
 on:
   schedule:
+    # 23:45 UTC = 06:45 sáng giờ Việt Nam (UTC+7)
+    # Chọn lệch giờ chẵn để tránh quá tải hàng đợi GitHub Actions lúc 00:00 UTC
     - cron: '45 23 * * *'
   workflow_dispatch:
 
@@ -27,4 +29,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          # Tuỳ chọn: đổi model nếu cần
+          # GEMINI_MODEL: models/gemini-4-hydrogen
         run: python news_bot.py

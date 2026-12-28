@@ -17,22 +17,12 @@ from PIL import Image, ImageDraw, ImageFont
 VN_TZ = timezone(timedelta(hours=7))
 
 RSS_FEEDS: Dict[str, List[Dict[str, str]]] = {
-    "Tài chính - Chứng khoán - Vĩ mô": [
-        {"name": "CafeF - Tài chính Ngân hàng", "url": "https://cafef.vn/tai-chinh-ngan-hang.rss"},
-        {"name": "CafeF - Chứng khoán", "url": "https://cafef.vn/thi-truong-chung-khoan.rss"},
-        {"name": "VnEconomy - Tài chính", "url": "https://vneconomy.vn/tai-chinh.rss"},
-        {"name": "VnEconomy - Chứng khoán", "url": "https://vneconomy.vn/chung-khoan.rss"},
-        {"name": "Vietstock - Chứng khoán", "url": "https://vietstock.vn/144/chung-khoan.rss"},
-        {"name": "Báo Đầu Tư - Tài chính", "url": "https://baodautu.vn/dau-tu-tai-chinh.rss"},
-        {"name": "VnExpress - Kinh doanh", "url": "https://vnexpress.net/rss/kinh-doanh.rss"},
-    ],
-    "Bất động sản": [
+    "Bất động sản toàn quốc": [
         {"name": "CafeF - Bất động sản", "url": "https://cafef.vn/bat-dong-san.rss"},
         {"name": "VnEconomy - Bất động sản", "url": "https://vneconomy.vn/bat-dong-san.rss"},
         {"name": "Báo Đầu Tư - Địa ốc", "url": "https://baodautu.vn/thi-truong-dia-oc.rss"},
     ],
 }
-
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -71,6 +61,18 @@ def parse_entry_time(entry) -> datetime | None:
 
 
 def interleave_by_source(items: List[Dict[str, str]], limit: int = 10) -> List[Dict[str, str]]:
+def build_fb_source_links(news: Dict[str, List[Dict[str, str]]]) -> str:
+    lines = ["📰 LINK CÁC BÀI BÁO GỐC"]
+
+    for category, items in news.items():
+        picked = interleave_by_source(items, limit=4)
+
+        for item in picked:
+            lines.append(
+                f"- {item['title']} ({item['source']}): {item['link']}"
+            )
+
+    return "\n".join(lines)
     """Trộn đều bài từ nhiều báo khác nhau thay vì dồn hết từ 1 nguồn."""
     buckets: Dict[str, List[Dict[str, str]]] = {}
     for item in items:
@@ -152,7 +154,7 @@ def fetch_news() -> Dict[str, List[Dict[str, str]]]:
 
 
 def build_fallback_digest(news: Dict[str, List[Dict[str, str]]], date_str: str) -> str:
-    lines = [f"<b>BẢN TIN TÀI CHÍNH &amp; BĐS - {date_str}</b>", "(Chế độ danh sách tin gốc)", ""]
+    lines = [f"<b>BẢN TIN BẤT ĐỘNG SẢN MỖI NGÀY - {date_str}</b>", "(Chế độ danh sách tin gốc)", ""]
     for category, items in news.items():
         lines.append(f"<b>{html.escape(category.upper())}</b>")
         picked = interleave_by_source(items, limit=8)
@@ -169,7 +171,7 @@ def build_fallback_digest(news: Dict[str, List[Dict[str, str]]], date_str: str) 
 
 
 def build_fallback_fb_post(news: Dict[str, List[Dict[str, str]]], date_str: str) -> str:
-    lines = [f"🔥 ĐIỂM NÓNG TÀI CHÍNH & BẤT ĐỘNG SẢN SÁNG {date_str}", ""]
+    lines = [f"🔥 ĐIỂM NÓNG BẤT ĐỘNG SẢN SÁNG {date_str}", ""]
     for category, items in news.items():
         lines.append(f"▶ {category.upper()}")
         picked = interleave_by_source(items, limit=4)
@@ -177,6 +179,8 @@ def build_fallback_fb_post(news: Dict[str, List[Dict[str, str]]], date_str: str)
             lines.append(f"• {item['title']} ({item['source']})")
         lines.append("")
     lines.append("Bạn quan tâm tin nào nhất sáng nay? Bình luận cùng trao đổi nhé! 👇")
+    lines.append("")
+    lines.append(build_fb_source_links(news))
     lines.append("")
     lines.append(f"— {BRAND_SIGNATURE}")
     lines.append("#TaiChinh #BatDongSan #ChungKhoan #TinTucBuoiSang #tinhothalong")
@@ -285,28 +289,40 @@ def build_corpus(news: Dict[str, List[Dict[str, str]]]) -> str:
 
 def summarize_with_gemini(news: Dict[str, List[Dict[str, str]]], date_str: str) -> str:
     corpus = build_corpus(news)
-    prompt = f"""Bạn là biên tập viên tài chính - bất động sản Việt Nam. Hãy tổng hợp bản tin buổi sáng ngày {date_str} từ danh sách tin RSS dưới đây.
+    prompt = f"""Bạn là biên tập viên chuyên sâu về thị trường bất động sản Việt Nam.
+Hãy tổng hợp bản tin buổi sáng ngày {date_str} từ danh sách tin RSS dưới đây.
+
+Định hướng:
+- Chỉ đưa tin liên quan trực tiếp đến bất động sản.
+- Ưu tiên tin Hạ Long, Quảng Ninh nếu có.
+- Tin toàn quốc vẫn cần cập nhật để nắm xu hướng thị trường.
+- Không đưa tin chứng khoán, ngân hàng hoặc kinh tế chung nếu không liên quan trực tiếp đến bất động sản.
 
 Yêu cầu trình bày:
-1. Dùng định dạng HTML tương thích Telegram: CHỈ dùng các thẻ <b>, <i>, <a href="URL">Nguồn</a>. KHÔNG dùng Markdown (** hay ##), KHÔNG dùng thẻ <br>, <p>, <ul>, <li>, <h1>.
-2. Escape ký tự đặc biệt nếu cần (& thành &amp;).
-3. Giữ nguyên URL chính xác từ dữ liệu nguồn, không tự bịa số liệu hay đường dẫn.
-4. Lọc trùng và trộn đều tin từ nhiều báo khác nhau (CafeF, VnEconomy, Vietstock, Báo Đầu Tư, VnExpress).
+1. Dùng HTML tương thích Telegram: chỉ dùng <b>, <i>, <a href="URL">Nguồn</a>.
+2. Giữ nguyên URL chính xác từ dữ liệu nguồn.
+3. Không tự bịa số liệu, thông tin hoặc đường dẫn.
+4. Lọc tin trùng lặp.
 
 Cấu trúc bản tin:
-<b>BẢN TIN TÀI CHÍNH &amp; BĐS - {date_str}</b>
 
-<b>1. Điểm nhấn nổi bật</b>
-(3 ý ngắn gọn quan trọng nhất sáng nay)
+<b>BẢN TIN BẤT ĐỘNG SẢN - {date_str}</b>
 
-<b>2. Tài chính - Chứng khoán - Vĩ mô</b>
-(5-7 tin quan trọng: mỗi tin 1-2 câu súc tích + link nguồn dạng (<a href="URL">Tên báo</a>))
+<b>1. Thị trường bất động sản toàn quốc</b>
+(3-5 tin đáng chú ý về giá, giao dịch, nguồn cung và xu hướng)
 
-<b>3. Bất động sản</b>
-(4-6 tin quan trọng: thị trường, pháp lý, dự án, lãi suất vay mua nhà + link nguồn dạng (<a href="URL">Tên báo</a>))
+<b>2. Chung cư và nhà ở</b>
+(3-5 tin về dự án, giá bán, mở bán, bàn giao, nhà ở xã hội)
 
-<b>4. Góc theo dõi hôm nay</b>
-(1-2 câu ngắn về yếu tố/rủi ro/cơ hội đáng chú ý cho nhà đầu tư cá nhân)
+<b>3. Dự án và quy hoạch</b>
+(3-5 tin về dự án mới, hạ tầng, quy hoạch, pháp lý)
+
+<b>4. Hạ Long - Quảng Ninh</b>
+(Ưu tiên tổng hợp tất cả tin mới tìm được về thị trường, dự án, quy hoạch và hạ tầng địa phương.
+Nếu không có tin, ghi rõ chưa có tin mới.)
+
+<b>5. Góc nhìn thị trường</b>
+(1-2 câu nhận định dựa trên các thông tin đã tổng hợp, không suy diễn.)
 
 <i>— {BRAND_SIGNATURE}</i>
 
@@ -338,14 +354,20 @@ CARD_BULLET_3: <điểm nóng 3 ngắn gọn, tối đa 16 từ>
 
 Yêu cầu cho phần FB_POST:
 - CHỈ dùng văn bản thuần (KHÔNG dùng thẻ HTML như <b>, <a>, KHÔNG dùng Markdown như ** hay ##).
-- Không chèn nhiều link dài (Facebook bóp tương tác). Chỉ ghi nguồn ngắn trong ngoặc, ví dụ (Nguồn: VnEconomy).
+- Trong nội dung chính, chỉ ghi nguồn ngắn trong ngoặc.
+- Cuối bài thêm mục "📰 LINK CÁC BÀI BÁO GỐC".
+- Mục này liệt kê tiêu đề bài báo, tên báo và URL chính xác.
+- Mỗi link phải lấy từ danh sách đường dẫn nguồn bên dưới, không tự tạo hoặc sửa URL.
+- Để URL đầy đủ trên từng dòng để Facebook tự nhận diện thành liên kết.
 - Tiêu đề bắt mắt ở dòng đầu, dùng emoji vừa phải, bố cục thoáng dễ đọc trên điện thoại.
-- Gồm: 3 điểm nóng Tài chính - Ngân hàng - Chứng khoán; 3 điểm nóng Bất động sản; 1 câu nhận định ngắn; 1 câu hỏi gợi mở bình luận.
+- Gồm: 5-7 điểm nóng bất động sản; ưu tiên Hạ Long - Quảng Ninh; 1 câu nhận định ngắn; 1 câu hỏi gợi mở bình luận.
 - Cuối bài bắt buộc có dòng chữ ký: — {BRAND_SIGNATURE}
 - Kèm 4-5 hashtag tiếng Việt phù hợp (có #tinhothalong).
 
 Nội dung gốc:
 {clean_html(tg_digest)}
+Danh sách link bài báo gốc:
+{build_fb_source_links(news)}
 """
     try:
         raw = call_gemini(prompt)

@@ -315,7 +315,37 @@ Dữ liệu tin tức:
 """
     return call_gemini(prompt)
 
+def build_facebook_sources(news: Dict[str, List[Dict[str, str]]]) -> str:
+    """Tạo danh sách nguồn bài báo gốc kèm đường dẫn chính xác."""
 
+    fin = interleave_by_source(
+        news.get("Tài chính - Chứng khoán - Vĩ mô", []),
+        limit=3
+    )
+    re_items = interleave_by_source(
+        news.get("Bất động sản", []),
+        limit=3
+    )
+
+    lines = ["", "📰 NGUỒN BÀI BÁO:" ]
+
+    for item in fin + re_items:
+        title = item["title"].strip()
+        source = item["source"].strip()
+        link = item["link"].strip()
+
+        if not link:
+            continue
+
+        lines.append(f"• {title}")
+        lines.append(f"  Nguồn: {source}")
+        lines.append(f"  Đọc bài gốc: {link}")
+        lines.append("")
+
+    if len(lines) == 2:
+        return ""
+
+    return "\n".join(lines).strip()
 def make_facebook_post_and_card(
     news: Dict[str, List[Dict[str, str]]], date_str: str, tg_digest: str
 ) -> Tuple[str, str, List[str]]:
@@ -338,7 +368,9 @@ CARD_BULLET_3: <điểm nóng 3 ngắn gọn, tối đa 16 từ>
 
 Yêu cầu cho phần FB_POST:
 - CHỈ dùng văn bản thuần (KHÔNG dùng thẻ HTML như <b>, <a>, KHÔNG dùng Markdown như ** hay ##).
-- Không chèn nhiều link dài (Facebook bóp tương tác). Chỉ ghi nguồn ngắn trong ngoặc, ví dụ (Nguồn: VnEconomy).
+- Không tự tạo hoặc bịa đường dẫn bài báo.
+- Phần nguồn bài báo gốc sẽ được chương trình tự động bổ sung sau khi Gemini tạo nội dung.
+- Nội dung chính cần tập trung vào tin tức, nhận định và câu hỏi tương tác.
 - Tiêu đề bắt mắt ở dòng đầu, dùng emoji vừa phải, bố cục thoáng dễ đọc trên điện thoại.
 - Gồm: 3 điểm nóng Tài chính - Ngân hàng - Chứng khoán; 3 điểm nóng Bất động sản; 1 câu nhận định ngắn; 1 câu hỏi gợi mở bình luận.
 - Cuối bài bắt buộc có dòng chữ ký: — {BRAND_SIGNATURE}
@@ -364,11 +396,15 @@ Nội dung gốc:
                     b = s.split(":", 1)[1].strip()
                     if b:
                         bullets.append(b)
-
         fb_post = re.sub(r"<[^>]+>", "", fb_post)
         fb_post = html.unescape(fb_post).replace("**", "").strip()
+
         if BRAND_SIGNATURE.lower() not in fb_post.lower():
             fb_post = f"{fb_post}\n\n— {BRAND_SIGNATURE}"
+
+        source_section = build_facebook_sources(news)
+        if source_section:
+            fb_post = f"{fb_post}\n\n{source_section}"
 
         fb_h, fb_b = build_fallback_card_data(news, date_str)
         if not card_headline:

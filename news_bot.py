@@ -59,8 +59,36 @@ def parse_entry_time(entry) -> datetime | None:
             return None
     return None
 
-
 def interleave_by_source(items: List[Dict[str, str]], limit: int = 10) -> List[Dict[str, str]]:
+    """Trộn đều bài từ nhiều báo khác nhau thay vì dồn hết từ 1 nguồn."""
+    buckets: Dict[str, List[Dict[str, str]]] = {}
+
+    for item in items:
+        buckets.setdefault(item["source"], []).append(item)
+
+    result: List[Dict[str, str]] = []
+    sources = list(buckets.keys())
+    idx = 0
+
+    while len(result) < limit and sources:
+        active = False
+
+        for src in sources:
+            if idx < len(buckets[src]):
+                result.append(buckets[src][idx])
+                active = True
+
+                if len(result) >= limit:
+                    break
+
+        if not active:
+            break
+
+        idx += 1
+
+    return result
+
+
 def build_fb_source_links(news: Dict[str, List[Dict[str, str]]]) -> str:
     lines = ["📰 LINK CÁC BÀI BÁO GỐC"]
 
@@ -73,31 +101,10 @@ def build_fb_source_links(news: Dict[str, List[Dict[str, str]]]) -> str:
             )
 
     return "\n".join(lines)
-    """Trộn đều bài từ nhiều báo khác nhau thay vì dồn hết từ 1 nguồn."""
-    buckets: Dict[str, List[Dict[str, str]]] = {}
-    for item in items:
-        buckets.setdefault(item["source"], []).append(item)
-
-    result: List[Dict[str, str]] = []
-    sources = list(buckets.keys())
-    idx = 0
-    while len(result) < limit and sources:
-        active = False
-        for src in sources:
-            if idx < len(buckets[src]):
-                result.append(buckets[src][idx])
-                active = True
-                if len(result) >= limit:
-                    break
-        if not active:
-            break
-        idx += 1
-    return result
 
 
 def fetch_news() -> Dict[str, List[Dict[str, str]]]:
     cutoff = datetime.now(timezone.utc) - timedelta(hours=MAX_HOURS_LOOKBACK)
-    seen_links = set()
     seen_titles = set()
     results: Dict[str, List[Dict[str, str]]] = {}
 
